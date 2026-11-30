@@ -534,14 +534,14 @@ function showEnd(){
 /* =========================================================
    ONLINE — sala com código. O mesmo arquivo roda em dois lugares:
    - no Claude: recurso "room" do Claude (a página do Claude bloqueia WebSocket e WebRTC);
-   - no site (GitHub Pages): PeerJS (WebRTC), sem servidor próprio.
+   - no site (GitHub Pages): Firebase Realtime Database (plano grátis), sala em salas/CÓDIGO.
    Cada aparelho publica na sua "presença" o estado completo da partida (seq + G);
    vale sempre o estado com o maior seq. O anfitrião é o jogador 1 (vermelhas);
    quem entra é o jogador 2 (pretas).
    ========================================================= */
 const ARTIFACT_URL="https://claude.ai/artifact/NXcw7UTXHHvsGPg2AjVzHh";
 const SITE_URL="https://mourafelipe.github.io/cercado/";
-const ON_SITE=/(^|\.)github\.io$/i.test(location.hostname) || new URLSearchParams(location.search).has("peer");
+const ON_SITE=/(^|\.)github\.io$/i.test(location.hostname) || new URLSearchParams(location.search).has("site");
 let NET=null, ROOM=null, ROOM_OFF=null;
 const ALPH="ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const genCode=()=>[...Array(5)].map(()=>ALPH[Math.random()*ALPH.length|0]).join("");
@@ -557,48 +557,62 @@ async function getRoom(){
   return ROOM;
 }
 
-/* ---- transporte no site: PeerJS, imitando a mesma "presença" ---- */
-const peerId=code=>"cercado-mf-"+code.toLowerCase();
-function loadPeer(){ return new Promise((res,rej)=>{ if(window.Peer) return res(); const s=document.createElement("script"); s.src="peerjs.min.js"; s.onload=res; s.onerror=rej; document.head.appendChild(s); }); }
+/* ---- transporte no site: Firebase Realtime Database, imitando a mesma "presença" ----
+   Cada aparelho grava a sua presença em salas/CÓDIGO/<rótulo> e escuta a sala inteira.
+   onDisconnect apaga a presença quando o aparelho sai; sala vazia some sozinha do banco. */
+const FB_URL="https://cercado-online-7612b-default-rtdb.firebaseio.com";
+let FB_DB=null;
+function loadScript(src){ return new Promise((res,rej)=>{ const s=document.createElement("script"); s.src=src; s.onload=res; s.onerror=rej; document.head.appendChild(s); }); }
+async function fbDb(){
+  if (FB_DB) return FB_DB;
+  if (!window.firebase){ await loadScript("firebase-app-compat.js"); await loadScript("firebase-database-compat.js"); }
+  const app=firebase.apps.length ? firebase.app() : firebase.initializeApp({databaseURL:FB_URL});
+  FB_DB=app.database(); return FB_DB;
+}
 function myLabel(code){ // o convidado mantém o mesmo rótulo ao recarregar, para voltar ao lugar dele
   const k="cercado-eu-"+code; let v=null;
   try{ v=sessionStorage.getItem(k); }catch(e){}
   if (!v){ v="g"+Math.random().toString(36).slice(2,10); try{ sessionStorage.setItem(k,v); }catch(e){} }
   return v;
 }
-async function peerT(code, role){
-  await loadPeer();
-  return new Promise((resolve, reject)=>{
-    const me={peer: role==="host"?"host":myLabel(code), sameTab:true, isMe:true, kind:"viewer", presence:{}};
-    const conns=new Map(); let ready=false, peer;
-    const T={
-      presence: async patch=>{ const n={...me.presence}; for (const k in patch){ if (patch[k]===null) delete n[k]; else n[k]=patch[k]; } me.presence=n;
-        conns.forEach((x,c)=>{ try{ if (c.open) c.send({t:"pres", peer:me.peer, pres:n}); }catch(e){} }); tell(); },
-      peers: ()=>[me, ...[...conns.values()].filter(x=>x.peer).map(x=>({peer:x.peer, sameTab:false, isMe:false, kind:"viewer", presence:x.presence}))],
-      close: ()=>{ try{ peer.destroy(); }catch(e){} }
-    };
-    const tell=()=>setTimeout(()=>{ if (NET && NET.T===T) onPeers({peers:T.peers()}); },0);
-    const wire=conn=>{
-      conns.set(conn,{peer:null, presence:{}});
-      conn.on("open",()=>{ try{ conn.send({t:"pres", peer:me.peer, pres:me.presence}); }catch(e){} });
-      conn.on("data",d=>{ const x=conns.get(conn); if (x && d && d.t==="pres" && typeof d.peer==="string" && d.pres && typeof d.pres==="object"){ x.peer=d.peer; x.presence=d.pres; tell(); } });
-      const drop=()=>{ if (conns.delete(conn)) tell(); };
-      conn.on("close",drop); conn.on("error",drop);
-    };
-    if (role==="host"){
-      peer=new Peer(peerId(code),{debug:0});
-      peer.on("open",()=>{ ready=true; resolve(T); });
-      peer.on("connection",wire);
-    } else {
-      peer=new Peer({debug:0});
-      peer.on("open",()=>{ ready=true; wire(peer.connect(peerId(code),{reliable:true})); resolve(T); });
-    }
-    peer.on("disconnected",()=>{ try{ peer.reconnect(); }catch(e){} });
-    peer.on("error",e=>{
-      if (!ready){ try{ peer.destroy(); }catch(x){} return reject(e && e.type==="unavailable-id" ? "taken" : "net"); }
-      if (e && e.type==="peer-unavailable" && NET && NET.T===T && !NET.joined){ netClose(); toast("Sala não encontrada. Confira o código."); onlineMenu(); }
-    });
-  });
+const withTimeout=(pr,ms)=>Promise.race([pr, new Promise((_,rej)=>setTimeout(()=>rej("net"),ms))]);
+async function fbT(code, role){
+  const db=await fbDb();
+  const room=db.ref("salas/"+code);
+  const me={peer: role==="host"?"host":myLabel(code), sameTab:true, isMe:true, kind:"viewer", presence:{}};
+  const meRef=room.child(me.peer);
+  if (role==="host"){
+    const snap=await withTimeout(meRef.once("value"), 10000);
+    if (snap.exists()) throw "taken";
+  }
+  let others=[], closed=false, first=true;
+  const T={
+    hostMissing:false,
+    presence: async patch=>{ const n={...me.presence}; for (const k in patch){ if (patch[k]===null) delete n[k]; else n[k]=patch[k]; } me.presence=n;
+      if (!closed) await meRef.set({p:JSON.stringify(n), t:firebase.database.ServerValue.TIMESTAMP}); tell(); },
+    peers: ()=>[me, ...others],
+    close: ()=>{ if (closed) return; closed=true; room.off("value", onVal); conn.off("value", onConn);
+      try{ meRef.onDisconnect().cancel(); }catch(e){} meRef.remove().catch(()=>{}); }
+  };
+  const tell=()=>setTimeout(()=>{ if (!closed && NET && NET.T===T) onPeers({peers:T.peers()}); },0);
+  let firstVal;
+  const gotFirst=new Promise(r=>firstVal=r);
+  const onVal=snap=>{
+    const list=[];
+    snap.forEach(c=>{ if (c.key===me.peer) return; let pr=null; try{ pr=JSON.parse(c.val().p); }catch(e){}
+      if (pr && typeof pr==="object") list.push({peer:c.key, sameTab:false, isMe:false, kind:"viewer", presence:pr}); });
+    others=list;
+    if (first){ first=false; T.hostMissing=role!=="host" && !snap.hasChild("host"); firstVal(); }
+    tell();
+  };
+  /* ao (re)conectar: agenda a remoção para quando cair e grava de novo a presença */
+  const conn=db.ref(".info/connected");
+  const onConn=v=>{ if (v.val()===true && !closed){ meRef.onDisconnect().remove();
+    if (Object.keys(me.presence).length) meRef.set({p:JSON.stringify(me.presence), t:firebase.database.ServerValue.TIMESTAMP}).catch(()=>{}); } };
+  conn.on("value", onConn);
+  room.on("value", onVal, ()=>{ if (NET && NET.T===T && !closed){ T.close(); netClose(); toast("Erro de conexão: verifique a internet"); onlineMenu(); } });
+  try{ await withTimeout(gotFirst, 12000); }catch(e){ T.close(); throw "net"; }
+  return T;
 }
 
 /* ---- estado da sala ---- */
@@ -677,7 +691,7 @@ async function createRoom(){
   if (ON_SITE){
     for (let i=0;i<4 && !T;i++){
       code=genCode();
-      try{ T=await peerT(code,"host"); }
+      try{ T=await fbT(code,"host"); }
       catch(e){ if (e!=="taken"){ if (NET && NET.stamp===stamp){ NET=null; toast("Erro de conexão: verifique a internet"); onlineMenu(); } return; } }
     }
   } else {
@@ -696,10 +710,11 @@ async function joinRoom(code){
   const stamp={}; NET={role:"guest", code, seq:0, mate:null, lost:false, joined:false, stamp};
   waitScreen("Entrando na sala…", `<div class="code">${esc(code)}</div><div class="wait">Conectando <span class="dot3"><i></i><i></i><i></i></span></div>`);
   let T=null;
-  if (ON_SITE){ try{ T=await peerT(code,"guest"); }catch(e){ if (NET && NET.stamp===stamp){ NET=null; toast("Erro de conexão: verifique a internet"); onlineMenu(); } return; } }
+  if (ON_SITE){ try{ T=await fbT(code,"guest"); }catch(e){ if (NET && NET.stamp===stamp){ NET=null; toast("Erro de conexão: verifique a internet"); onlineMenu(); } return; } }
   else T=await getRoom();
   if (!NET || NET.stamp!==stamp){ if (T && T.close) T.close(); return; }
   if (!T){ NET=null; return offline(); }
+  if (T.hostMissing){ if (T.close) T.close(); NET=null; toast("Sala não encontrada. Confira o código."); onlineMenu(); return; }
   NET.T=T;
   publish(false);
   NET.timer=setTimeout(()=>{ if (NET && NET.stamp===stamp && !NET.joined){ netClose(); toast("Sala não encontrada. Confira o código."); onlineMenu(); } }, 15000);
