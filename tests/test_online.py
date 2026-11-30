@@ -3,8 +3,8 @@ from playwright.sync_api import sync_playwright
 ART = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "docs"); MODE = sys.argv[1] if len(sys.argv) > 1 else "site"
 srv = subprocess.Popen([sys.executable, "-m", "http.server", "8765", "--directory", ART], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 time.sleep(1)
-BASE = "http://localhost:8765/index.html" + ("?peer" if MODE=="site" else "")
-MOCK = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "mock_room.js" if MODE=="claude" else "mock_peer.js")).read()
+BASE = "http://localhost:8765/index.html" + ("?site" if MODE=="site" else "")
+MOCK = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "mock_room.js" if MODE=="claude" else "mock_firebase.js")).read()
 errors = []
 def G(p): return p.evaluate("(()=>{ if(!G) return null; const x=JSON.parse(JSON.stringify(G)); delete x._celebrated; return JSON.stringify(x); })()")
 def mk(ctx, url=BASE):

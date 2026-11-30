@@ -36,10 +36,10 @@ try:
     assert far == 1, far; print("Simples local: anda 1 casa, sem derrubador |", p.inner_text(".hint"))
     p.click("#menu"); assert "Simples" in p.inner_text("#cont"); p.click('[data-r="classico"]'); ctx.close()
     # 3) regras Simples no online (PeerJS simulado): quem cria a sala define
-    ctx = b.new_context(); ctx.add_init_script(open(os.path.join(HERE, "mock_peer.js")).read())
-    A = page(ctx, URL + "?peer"); A.click('[data-r="simples"]'); A.click("#online"); A.click("#create"); A.wait_for_selector(".code")
+    ctx = b.new_context(); ctx.add_init_script(open(os.path.join(HERE, "mock_firebase.js")).read())
+    A = page(ctx, URL + "?site"); A.click('[data-r="simples"]'); A.click("#online"); A.click("#create"); A.wait_for_selector(".code")
     code = A.inner_text(".code").strip()
-    B = page(ctx, URL + "?peer"); B.click('[data-r="classico"]'); B.click("#online"); B.fill("#code", code); B.click("#join")
+    B = page(ctx, URL + "?site"); B.click('[data-r="classico"]'); B.click("#online"); B.fill("#code", code); B.click("#join")
     A.wait_for_selector("#board"); B.wait_for_selector("#board")
     assert B.evaluate("G.rules") == "simples" and "SIMPLES" in B.inner_text(".gtop .t").upper()
     print("Simples online: o convidado recebe as regras da sala")

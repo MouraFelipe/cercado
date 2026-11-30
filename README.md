@@ -35,19 +35,42 @@ No site, o Cercado pode ser instalado na tela inicial e abre como app (tela chei
 - `docs/` é o site publicado pelo GitHub Pages (não precisa de build):
   - `index.html`: interface, sons e modo online
   - `engine.js`: regras do jogo e computador (sem interface)
-  - `peerjs.min.js`: PeerJS 1.5.5, usado no online do site
+  - `firebase-app-compat.js` e `firebase-database-compat.js`: Firebase JS SDK 11.10.0 (só o Realtime Database), usado no online do site
   - `manifest.webmanifest`, `sw.js` e `icon-*.png`: app instalável e cópia para jogar sem internet
 - O modo online escolhe a conexão pelo lugar onde o jogo abre:
-  - **no site:** PeerJS (WebRTC), sem servidor próprio;
+  - **no site:** Firebase Realtime Database (projeto `cercado-online`, plano grátis Spark). Cada aparelho grava a sua presença em `salas/CÓDIGO/<rótulo>`; quando sai, o Firebase apaga sozinho (onDisconnect) e a sala vazia some do banco;
   - **no Claude:** recurso de salas do Claude, porque lá a página não pode abrir WebSocket nem WebRTC.
 - Os dois lados publicam o estado completo da partida com um número de sequência; vale sempre o mais novo.
+
+### Regras de segurança do Firebase
+Publicadas no console (Realtime Database → Regras). Permitem só o formato do jogo: código de sala de 5 caracteres, rótulo `host` ou `g...`, campos `p` (texto até 6 mil caracteres) e `t` (horário). Ninguém consegue listar as salas.
+
+```json
+{
+  "rules": {
+    "salas": {
+      "$code": {
+        ".read": "$code.matches(/^[A-HJ-NP-Z2-9]{5}$/)",
+        "$peer": {
+          ".write": "$code.matches(/^[A-HJ-NP-Z2-9]{5}$/) && $peer.matches(/^(host|g[a-z0-9]{1,12})$/)",
+          ".validate": "newData.hasChildren(['p', 't'])",
+          "p": { ".validate": "newData.isString() && newData.val().length < 6000" },
+          "t": { ".validate": "newData.isNumber() && newData.val() <= now + 60000" },
+          "$other": { ".validate": false }
+        }
+      }
+    }
+  }
+}
+```
+O plano grátis aceita até 100 conexões ao mesmo tempo (cerca de 50 partidas).
 
 ## Testes
 `tests/test_online.py` simula dois celulares jogando uma partida inteira online (sincronização, sala cheia, reconexão pelo link, jogar de novo e sala inexistente), sem internet:
 
 ```
 pip install playwright && playwright install chromium
-python tests/test_online.py site     # conexão do site (PeerJS simulado)
+python tests/test_online.py site     # conexão do site (Firebase simulado)
 python tests/test_online.py claude   # conexão do Claude (sala simulada)
 python tests/test_app_simples.py     # app instalável, sem internet e regras Simples (local e online)
 ```
